@@ -19,12 +19,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Publish only the site: pages, CNAME, favicon. Not README, LICENSE, dns/, _build/ or .github/.
+      # Publish only the site: pages, CNAME, favicon. Not README, LICENSE, dns/, _build/, .github/ or .env files.
       - name: Stage site
         run: |
           mkdir _site
           rsync -a --exclude '.git*' --exclude '.github' --exclude 'dns' \
-            --exclude 'README.md' --exclude 'LICENSE' --exclude '_build' --exclude '_site' ./ _site/
+            --exclude 'README.md' --exclude 'LICENSE' --exclude '_build' --exclude '_site' \
+            --exclude '.env*' ./ _site/
           find _site -type f | sort
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
