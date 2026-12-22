@@ -1,1 +1,6 @@
 .DS_Store
+
+# Local settings and secrets. Only the example is committed.
+.env
+.env.*
+!.env.example
