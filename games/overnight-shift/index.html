@@ -38,7 +38,7 @@
       </div>
       <div class="win-body">
         <div class="stage">
-          <canvas id="game" width="360" height="540" tabindex="-1" role="img" aria-label="Overnight Shift playfield: bubbles rise from a city skyline at night. Tap or click them to pop them."></canvas>
+          <canvas id="game" width="360" height="540" tabindex="-1" role="img" aria-label="Overnight Shift playfield: bubbles rise from a city skyline at night. Tap or click them to pop them, or aim with the arrow keys and pop with Space."></canvas>
 
           <div class="screen" id="screen-start">
             <h2>Overnight Shift</h2>
@@ -59,6 +59,7 @@
             <dl>
               <dt>Score</dt><dd><span class="lcd" id="s-score">0</span></dd>
               <dt>Customer satisfaction</dt><dd><span class="lcd" id="s-csat">100%</span></dd>
+              <dt>Tickets resolved</dt><dd><span class="lcd" id="s-resolved">0</span></dd>
               <dt>Best combo</dt><dd><span class="lcd" id="s-combo">0</span></dd>
               <dt>Clocked out</dt><dd><span class="lcd" id="s-clock">12:00 AM</span></dd>
             </dl>
@@ -81,7 +82,7 @@
           <span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>
         </div>
         <div class="win-body">
-          <p>Tap or click a bubble to pop it. Every ticket that floats off the top costs a heart, and you have five. Pop without missing to build a combo, up to five times the points.</p>
+          <p>Tap or click a bubble to pop it. Every ticket that floats off the top costs a heart, and you have five. Pop without missing to build a combo, up to five times the points. An hour with no escapes pays a 150-point bonus.</p>
           <ul class="legend">
             <li><i class="ticket" aria-hidden="true"></i><span><strong>Ticket.</strong> One tap. 10 points.</span></li>
             <li><i class="vip" aria-hidden="true"></i><span><strong>VIP.</strong> Small and fast. 30 points.</span></li>
@@ -89,8 +90,9 @@
             <li><i class="spam" aria-hidden="true"></i><span><strong>Spam.</strong> Leave it alone. Tapping it costs a heart.</span></li>
             <li><i class="coffee" aria-hidden="true"></i><span><strong>Coffee.</strong> Slows everything down for a few seconds.</span></li>
             <li><i class="macro" aria-hidden="true"></i><span><strong>Macro.</strong> Clears every ticket and VIP on screen.</span></li>
+            <li><i class="kudos" aria-hidden="true"></i><span><strong>Kudos.</strong> A happy customer. Gives a heart back.</span></li>
           </ul>
-          <p>On a keyboard, P pauses and M mutes.</p>
+          <p>On a keyboard, the arrow keys aim, Space pops, P pauses and M mutes.</p>
         </div>
       </section>
 

@@ -462,6 +462,7 @@ a.cart:hover { box-shadow: 0 0 0 2px var(--aqua-1), 0 4px 12px rgba(8, 60, 110, 
 .legend .spam { --c1: #eef2f5; --c2: #a9b6c1; --c3: #6f7f8c; }
 .legend .coffee { --c1: #f3d9b8; --c2: #c98a4b; --c3: #7f4a1c; }
 .legend .macro { --c1: #d5ff9f; --c2: #5fd235; --c3: #2f8f0a; }
+.legend .kudos { --c1: #ffd0e4; --c2: #ff6fa5; --c3: #c2185b; }
 
 /* ---------- small screens ---------- */
 @media (max-width: 900px) {

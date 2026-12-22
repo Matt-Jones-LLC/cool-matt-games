@@ -87,6 +87,13 @@
   const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
+  // Visitors who ask for reduced motion get no screen shake, no sparks, and a softer flash.
+  const calm = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  // True where there is likely a keyboard (a mouse or trackpad, not a touch screen). The stylesheet
+  // uses the same test to show the number-key hints on the buttons.
+  const hasKeys = !!(window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
+
   let fastMode = false, testMode = false;
   // Battle pacing. Test mode skips the waits entirely; fast mode runs them at 45%.
   const sleep = (ms) => (testMode ? Promise.resolve() : new Promise((r) => setTimeout(r, fastMode ? ms * 0.45 : ms)));
@@ -121,6 +128,7 @@
     lose() { [330, 262, 220, 165].forEach((f, i) => tone(f, 0.24, 'triangle', 0.09, 0, i * 0.16)); },
     step() { tone(140, 0.03, 'triangle', 0.03); },
     click() { tone(660, 0.04, 'square', 0.04); },
+    chest() { [523, 784, 1047, 1568].forEach((f, i) => tone(f, 0.1, 'triangle', 0.09, 0, i * 0.07)); },
     start() { tone(262, 0.08, 'square', 0.07, 523); tone(523, 0.16, 'square', 0.07, 1047, 0.08); }
   };
 
@@ -156,6 +164,9 @@
     o.x = clamp(+o.x || 220, 16, MW - 16); o.y = clamp(+o.y || 380, 16, MH - 16);
     o.items = { potion: int(o.items.potion, 0, 999), ether: int(o.items.ether, 0, 999), revive: int(o.items.revive, 0, 999) };
     o.boss = [0, 1, 2, 3, 4].map((i) => !!o.boss[i]);
+    // Opened chests: one number per area, one bit per chest. Saves from before chests have none open.
+    const chests = Array.isArray(o.chests) ? o.chests : [];
+    o.chests = [0, 1, 2, 3, 4].map((i) => int(chests[i], 0, 7));
     o.party.forEach((m, i) => {
       m.id = i === 0 ? 'hero' : String(m.id || m.cls);
       m.name = String(m.name || 'Dot').replace(/[^A-Za-z0-9 _-]/g, '').slice(0, 12) || 'Dot';
@@ -181,6 +192,7 @@
   function newGame() {
     S = { v: 1, area: 0, maxArea: 0, x: 220, y: 380, gold: 30, items: { potion: 3, ether: 1, revive: 0 },
           party: [mkMember('hero', account.name, 'dot', HERO_COLOR, 1)], boss: [false, false, false, false, false],
+          chests: [0, 0, 0, 0, 0],
           ngp: 0, meter: 0, time: 0, wins: 0, fast: false };
     save();
   }
@@ -235,7 +247,8 @@
   function partyRows() {
     return '<div class="shp-rows">' + S.party.map((m) =>
       '<div class="shp-row' + (m.hp <= 0 ? ' down' : '') + '"><span class="shp-name"><i style="background:' + m.color + '"></i>' + esc(m.name) +
-      ' <small>Lv ' + m.lv + '</small></span>' + bar(m.hp, maxHp(m), 'hp') + bar(m.mp, maxMp(m), 'mp') + '</div>').join('') + '</div>';
+      ' <small>Lv ' + m.lv + '</small></span>' + bar(m.hp, maxHp(m), 'hp') + bar(m.mp, maxMp(m), 'mp') +
+      '<span class="shp-xp" aria-hidden="true"><i style="width:' + (m.lv >= 99 ? 100 : clamp(Math.round(m.xp / xpNeed(m.lv) * 100), 0, 100)) + '%"></i></span></div>').join('') + '</div>';
   }
   const head = (title, sub) => '<div class="shp-head"><h2>' + title + '</h2>' + (sub ? '<p>' + sub + '</p>' : '') + '</div>';
   const log = (text) => '<p class="shp-log" aria-live="polite">' + text + '</p>';
@@ -314,7 +327,31 @@
     spots.forEach((s) => { s.armed = dist(S, s) > s.r + 6; });
     const en = [];
     for (let n = 0; n < 8; n++) en.push(spawnEnemy(i, {}));
-    world = { i, A, deco, spots, en };
+    world = { i, A, deco, spots, en, chests: chestSpots(i) };
+  }
+  // Three chests per area, in the same places on every visit, kept clear of the boss and the
+  // east gate. Sorted west to east: the furthest one is in the toughest part of the area.
+  function chestSpots(i) {
+    const r = seeded(5000 + i * 131), list = [];
+    while (list.length < 3) {
+      const c = { x: 430 + r() * (MW - 500), y: 60 + r() * (MH - 120) };
+      if (Math.hypot(c.x - (MW - 180), c.y - 380) < 120) continue;
+      if (c.x > MW - 100 && Math.abs(c.y - 380) < 80) continue;
+      if (list.some((o) => dist(o, c) < 170)) continue;
+      list.push(c);
+    }
+    return list.sort((a, b) => a.x - b.x);
+  }
+  const chestOpen = (i, k) => !!(S.chests[i] & (1 << k));
+  function openChest(k) {
+    const i = S.area, worth = (i + 1) * (1 + S.ngp);
+    let what;
+    S.chests[i] |= 1 << k;
+    if (k === 0) { S.gold += 40 * worth; what = 40 * worth + ' gold'; }
+    else if (k === 1) { S.items.potion += 2; S.items.ether += 1; what = '2 Potions and an Ether'; }
+    else { S.gold += 70 * worth; S.items.revive += 1; what = 'a Revive and ' + 70 * worth + ' gold'; }
+    sfx.chest(); save();
+    worldPanel('The chest held ' + what + '.');
   }
   function spawnEnemy(i, e) {
     const A = AREAS[i];
@@ -323,7 +360,7 @@
     // Enemies get tougher the further east you walk, so the edge of town is a safe place to start.
     const east = clamp((e.x - 400) / (MW - 520), 0, 1);
     e.lv = clamp(Math.round(A.lv[0] + (A.lv[1] - A.lv[0]) * east + rand(-0.7, 0.7)), A.lv[0], A.lv[1]) + S.ngp * NGP_LEVELS;
-    e.t = 0; e.dx = 0; e.dy = 0; e.dead = 0; e.r = 13;
+    e.t = 0; e.dx = 0; e.dy = 0; e.dead = 0; e.r = 13; e.alert = 0;
     return e;
   }
 
@@ -344,7 +381,7 @@
     ui(log(msg || goal) + partyRows() + cmds([
       btn('party', 'Party', { cls: 'alt' }), btn('items', 'Items', { cls: 'alt' }), btn('acct', 'Account', { cls: 'alt' }),
       btn('snd', muted ? 'Sound: off' : 'Sound: on', { cls: 'alt' })
-    ]) + '<p class="shp-note">' + esc(A.name) + '. You are a ' + shapeName() + ' with ' + S.gold + ' gold. Tap where you want to go, or use the arrow keys.</p>', {
+    ]) + '<p class="shp-note">' + esc(A.name) + '. You are a ' + shapeName() + ' with ' + S.gold + ' gold. Tap where you want to go, or use the arrow keys.' + (hasKeys ? ' Number keys press the buttons.' : '') + '</p>', {
       party: partyScreen, items() { itemScreen(null); }, acct: accountScreen,
       snd() { muted = !muted; CMG.store(MUTE_KEY, muted ? '1' : '0'); if (muted && CMG.sfx) CMG.sfx.stop(); wake(); worldPanel(msg); }
     });
@@ -365,9 +402,21 @@
     saveClock += dt; if (saveClock > 30) { saveClock = 0; save(); }
 
     const pr = heroR(S.party[0]) + (S.party.length > 1 ? 8 + S.party.length * 2 : 0);
+    for (let k = 0; k < world.chests.length; k++) {
+      if (!chestOpen(world.i, k) && dist(S, world.chests[k]) < pr + 12) { dest = null; openChest(k); }
+    }
+    const heroLv = S.party[0].lv;
     for (const e of world.en) {
       if (e.dead > 0) { e.dead -= dt; if (e.dead <= 0) spawnEnemy(world.i, e); continue; }
-      e.t -= dt;
+      e.t -= dt; e.alert = Math.max(0, e.alert - dt);
+      // Shapes notice you from 120 away. A fair match or better comes for you; one three or more
+      // levels under your dot backs off. Both are much slower than you are.
+      const seen = Math.hypot(S.x - e.x, S.y - e.y);
+      if (grace <= 0 && seen < 120 && seen > 1) {
+        const sp = e.lv >= heroLv - 2 ? 30 : -24;
+        e.dx = (S.x - e.x) / seen * sp; e.dy = (S.y - e.y) / seen * sp; e.t = 0.4;
+        if (sp > 0) e.alert = 0.4;
+      }
       if (e.t <= 0) { const a = rand(0, TAU), sp = Math.random() < 0.3 ? 0 : rand(18, 40); e.dx = Math.cos(a) * sp; e.dy = Math.sin(a) * sp; e.t = rand(1, 3); }
       e.x = clamp(e.x + e.dx * dt, 380, MW - 30); e.y = clamp(e.y + e.dy * dt, 30, MH - 30);
       if (grace <= 0 && Math.hypot(e.x - S.x, e.y - S.y) < e.r + pr) { encounter(e); return; }
@@ -489,9 +538,9 @@
       },
       speed() { S.fast = !S.fast; fastMode = S.fast; save(); accountScreen(); },
       ngp() {
-        ui(head('New Game Plus', 'You keep your party, levels, gear and gold. The world starts over at Dot Central and every enemy is ' + NGP_LEVELS + ' levels tougher.') +
+        ui(head('New Game Plus', 'You keep your party, levels, gear and gold. The world starts over at Dot Central with its chests refilled, and every enemy is ' + NGP_LEVELS + ' levels tougher.') +
           cmds([btn('yes', 'Go around again'), btn('no', 'Not yet', { cls: 'alt' })]), {
-          yes() { S.ngp++; S.boss = [false, false, false, false, false]; S.area = 0; S.x = 220; S.y = 380; save(); enterWorld(true); },
+          yes() { S.ngp++; S.boss = [false, false, false, false, false]; S.chests = [0, 0, 0, 0, 0]; S.area = 0; S.x = 220; S.y = 380; save(); enterWorld(true); },
           no() { accountScreen(); }
         });
       },
@@ -537,11 +586,22 @@
     setHp(tgt, hpOf(tgt) - dmg);
     tgt.flash = 1;
     fx(tgt, (crit ? 'Crit ' : '') + dmg, crit ? '#ffd23f' : '#fff');
-    if (crit) sfx.crit(); else sfx.hit();
+    if (crit) { sfx.crit(); shakeBattle(0.25); } else sfx.hit();
+    sparks(tgt, crit ? 10 : 6);
     if (!o.noCharge) charge(att.side === 'p' ? 7 : 10);
-    if (!alive(tgt)) { tgt.st = {}; sfx.down(); }
+    if (!alive(tgt)) { tgt.st = {}; sfx.down(); sparks(tgt, 14); }
     return dmg;
   }
+  // Little chips of the target's own colour fly off when it is hit.
+  function sparks(c, n) {
+    if (!B || calm || testMode) return;
+    const color = c.side === 'p' ? c.m.color : c.color;
+    for (let i = 0; i < n; i++) {
+      const a = rand(0, TAU), sp = rand(50, 150);
+      B.parts.push({ x: c.x, y: c.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 40, r: rand(1.8, 3.6), life: 0.45, color: i % 3 ? color : '#fff' });
+    }
+  }
+  function shakeBattle(sec) { if (B && !calm) B.shake = Math.max(B.shake, sec); }
   function heal(tgt, frac) {
     const amt = Math.round(maxOf(tgt) * frac) + 4;
     setHp(tgt, hpOf(tgt) + amt); fx(tgt, '+' + amt, '#9dff7a');
@@ -659,7 +719,7 @@
       }
     } else if (act.type === 'shape') {
       const move = SHAPE_MOVES[S.party.length];
-      S.meter = 0; sfx.shape(); B.burst = 1;
+      S.meter = 0; sfx.shape(); B.burst = 1; shakeBattle(0.5);
       B.pa.forEach((p) => { if (alive(p)) p.off = 1; });
       show('The ' + shapeName() + ' lines up: ' + move.n + '!');
       await sleep(520);
@@ -677,28 +737,40 @@
     await sleep(520);
   }
 
+  // A boss's every third turn is its big one: a sweep of the whole party, or a heavy single hit.
+  // True on the turn before, so the fight can warn you while there is still time to guard.
+  function windingUp(c) {
+    return c.boss && alive(c) && (c.turns + 1) % 3 === 0 && (B.pa.filter(alive).length > 1 || S.area > 0);
+  }
+
   async function enemyTurn(c) {
     const pals = B.pa.filter(alive);
     if (!pals.length) return;
     c.turns++; c.off = 1;
     const k = KINDS[c.kind];
     const hurt = B.en.filter((e) => alive(e) && e.hp < e.max * 0.55);
+    let msg;
     if (k.heals && !c.boss && hurt.length && Math.random() < 0.55) {
       const t = hurt.sort((a, b) => a.hp / a.max - b.hp / b.max)[0];
       setHp(t, t.hp + t.max * 0.25); fx(t, '+' + Math.round(t.max * 0.25), '#9dff7a'); sfx.heal();
-      show(c.name + ' patches up ' + t.name + '.');
+      msg = c.name + ' patches up ' + t.name + '.';
     } else if (k.hexes && !c.boss && Math.random() < 0.35) {
       const t = pick(pals); t.st.defDown = 3; fx(t, 'Defense down', '#d7b3ff'); sfx.buff();
-      show(c.name + ' hexes ' + cname(t) + '.');
+      msg = c.name + ' hexes ' + cname(t) + '.';
     } else if (c.boss && c.turns % 3 === 0 && pals.length > 1) {
       let total = 0; pals.forEach((p) => { total += hit(c, p, 0.85); });
-      show(c.name + ' sweeps the whole party for ' + total + '.');
+      shakeBattle(0.4);
+      msg = c.name + ' sweeps the whole party for ' + total + '.';
     } else {
       const taunters = pals.filter((p) => p.st.taunt);
       const t = taunters.length ? taunters[0] : pick(pals);
-      const d = hit(c, t, c.boss && S.area > 0 && c.turns % 3 === 0 ? 1.5 : 1);
-      show(c.name + ' hits ' + cname(t) + ' for ' + d + (alive(t) ? '.' : '. ' + cname(t) + ' is down.'));
+      const big = c.boss && S.area > 0 && c.turns % 3 === 0;
+      const d = hit(c, t, big ? 1.5 : 1);
+      if (big) shakeBattle(0.4);
+      msg = c.name + ' hits ' + cname(t) + ' for ' + d + (alive(t) ? '.' : '. ' + cname(t) + ' is down.');
     }
+    if (windingUp(c) && B.pa.some(alive)) msg += ' ' + c.name + ' is winding up. Guarding halves what comes next.';
+    show(msg);
     await sleep(560);
   }
 
@@ -722,7 +794,7 @@
     group.forEach((g) => { letters[g.name] = (letters[g.name] || 0) + 1; });
     const seen = {};
     group.forEach((g) => { if (letters[g.name] > 1) { seen[g.name] = (seen[g.name] || 0) + 1; g.name += ' ' + 'ABCD'[seen[g.name] - 1]; } });
-    B = { en: group, pa: S.party.map((m) => ({ side: 'p', m, st: {}, off: 0, flash: 0 })), boss: isBoss, fx: [], pick: null, active: null, burst: 0 };
+    B = { en: group, pa: S.party.map((m) => ({ side: 'p', m, st: {}, off: 0, flash: 0 })), boss: isBoss, fx: [], parts: [], pick: null, active: null, burst: 0, shake: 0 };
     layout();
     sfx.start();
     try {
@@ -892,6 +964,38 @@
     else { poly(x, y, d.s * 1.1, 5, d.a); ctx.fill(); ctx.strokeStyle = '#6a58b5'; ctx.lineWidth = 1; ctx.stroke(); }
   }
 
+  function drawChest(x, y, open, ink) {
+    ctx.lineJoin = 'round'; ctx.lineWidth = 2.5; ctx.strokeStyle = ink;
+    if (open) ctx.globalAlpha = 0.55;
+    ctx.fillStyle = open ? '#8a6a3a' : '#c8842c';
+    ctx.beginPath(); ctx.rect(x - 11, y - 3, 22, 13); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = open ? '#a98852' : '#e9a63e';
+    ctx.beginPath();
+    if (open) ctx.rect(x - 11, y - 14, 22, 5);   // lid thrown back
+    else { ctx.moveTo(x - 11, y - 3); ctx.lineTo(x - 11, y - 8); ctx.quadraticCurveTo(x, y - 15, x + 11, y - 8); ctx.lineTo(x + 11, y - 3); ctx.closePath(); }
+    ctx.fill(); ctx.stroke();
+    if (!open) { ctx.fillStyle = '#ffe680'; ctx.fillRect(x - 2.5, y - 5, 5, 6); ctx.strokeRect(x - 2.5, y - 5, 5, 6); }
+    ctx.globalAlpha = 1;
+  }
+
+  // An arrow on the edge of the view that points at the area's goal while it is off screen:
+  // the boss until it is beaten, then the gate east.
+  function drawGuide(camX, camY, ink) {
+    const beaten = S.boss[world.i];
+    const s = world.spots.find((sp) => sp.id === (beaten ? 'next' : 'boss'));
+    if (!s) return;
+    const x = s.x - camX, y = s.y - camY;
+    if (x > 16 && x < VW - 16 && y > 36 && y < VH - 12) return;
+    const cx = clamp(x, 30, VW - 30), cy = clamp(y, 52, VH - 26), a = Math.atan2(y - cy, x - cx);
+    const bob = calm ? 0 : Math.sin(clock * 5) * 3;
+    ctx.save();
+    ctx.translate(cx + Math.cos(a) * bob, cy + Math.sin(a) * bob); ctx.rotate(a);
+    ctx.beginPath(); ctx.moveTo(13, 0); ctx.lineTo(-8, -10); ctx.lineTo(-3, 0); ctx.lineTo(-8, 10); ctx.closePath();
+    ctx.fillStyle = '#ffd23f'; ctx.fill(); ctx.strokeStyle = ink; ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.stroke();
+    ctx.restore();
+    text(beaten ? 'Gate' : 'Boss', clamp(cx - Math.cos(a) * 30, 28, VW - 28), cy - Math.sin(a) * 22 + (Math.abs(Math.sin(a)) < 0.4 ? -16 : 0), 11, '#ffd23f', ink);
+  }
+
   function drawWorld() {
     const A = world.A, i = world.i;
     const camX = clamp(S.x - VW / 2, 0, MW - VW), camY = clamp(S.y - VH / 2, 0, MH - VH);
@@ -924,17 +1028,26 @@
         text(s.label, x, y - 46, 12, '#ffd23f', ink);
       }
     }
+    world.chests.forEach((c, k) => {
+      const x = c.x - camX, y = c.y - camY;
+      if (x > -20 && x < VW + 20 && y > -20 && y < VH + 20) drawChest(x, y, chestOpen(i, k), ink);
+    });
+    const heroLv = S.party[0].lv;
     for (const e of world.en) {
       if (e.dead > 0) continue;
       const x = e.x - camX, y = e.y - camY;
       if (x < -30 || x > VW + 30 || y < -30 || y > VH + 30) continue;
       drawShape(x, y + Math.sin(clock * 3 + e.x) * 1.5, e.r, A.shape, A.shape === 2 ? Math.sin(clock + e.y) * 0.5 : clock * 0.6 + e.x, KINDS[e.kind].c, ink, false);
-      text('Lv ' + e.lv, x, y - e.r - 10, 11, '#fff', ink);
+      // The level label is a warning light: red is three or more levels over your dot, green three or more under.
+      text('Lv ' + e.lv, x, y - e.r - 10, 11, e.lv >= heroLv + 3 ? '#ff9a9e' : e.lv <= heroLv - 3 ? '#b9f58a' : '#fff', ink);
+      if (e.alert > 0) text('!', x, y - e.r - 24, 15, '#ffd23f', ink);
     }
     if (dest) { ctx.strokeStyle = dark ? '#fff' : ink; ctx.globalAlpha = 0.6; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(dest.x - camX, dest.y - camY, 6 + Math.sin(clock * 8) * 2, 0, TAU); ctx.stroke(); ctx.globalAlpha = 1; }
     if (grace > 0 && Math.floor(clock * 10) % 2) ctx.globalAlpha = 0.55;
     drawParty(S.x - camX, S.y - camY, rot, ink, S.party, 9 + S.party.length * 2.5);
     ctx.globalAlpha = 1;
+
+    drawGuide(camX, camY, ink);
 
     ctx.fillStyle = 'rgba(8,14,40,.72)'; ctx.fillRect(0, 0, VW, 24);
     text(A.name + (S.ngp ? ' +' + S.ngp : ''), 8, 12, 13, '#fff', null, 'left');
@@ -944,9 +1057,22 @@
   function drawBattle() {
     const A = AREAS[S.area], dark = S.area === 4, ink = dark ? '#0d0826' : '#14203c';
     drawGround(A, S.area, 0, 0);
+    ctx.save();
+    if (B.shake > 0) ctx.translate(rand(-1, 1) * B.shake * 12, rand(-1, 1) * B.shake * 12);
     ctx.fillStyle = dark ? 'rgba(255,255,255,.08)' : 'rgba(255,255,255,.5)';
     ctx.beginPath(); ctx.ellipse(VW / 2, VH * 0.62, 230, 105, 0, 0, TAU); ctx.fill();
-    if (B.burst > 0) { ctx.fillStyle = 'rgba(255,255,255,' + B.burst * 0.7 + ')'; ctx.fillRect(0, 0, VW, VH); }
+    if (B.burst > 0) { ctx.fillStyle = 'rgba(255,255,255,' + B.burst * (calm ? 0.25 : 0.7) + ')'; ctx.fillRect(-20, -20, VW + 40, VH + 40); }
+
+    // Small labels for whatever is still affecting a fighter, so the float text is not the only notice.
+    const tags = (c, x, y, align) => {
+      const list = [];
+      if (c.st.stun) list.push(['STUNNED', '#ffd23f']);
+      if (c.st.defUp) list.push(['DEF UP', '#9be3ff']);
+      if (c.st.defDown) list.push(['DEF DOWN', '#d7b3ff']);
+      if (c.st.taunt) list.push(['TAUNT', '#ffb3b5']);
+      if (c.side === 'e' && windingUp(c)) list.push(['WINDING UP', '#ff9a9e']);
+      list.forEach((t, k) => text(t[0], x, y + k * 10, 8.5, t[1], ink, align));
+    };
 
     const hpBar = (c, x, y, w) => {
       const pct = clamp(hpOf(c) / maxOf(c), 0, 1);
@@ -963,6 +1089,7 @@
       ctx.globalAlpha = 1;
       if (c.st.guard) { ctx.strokeStyle = '#9be3ff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x + r, c.y, r + 5, -1, 1); ctx.stroke(); }
       text(m.name, c.x + r + 9, c.y, 12, '#fff', ink, 'left');
+      if (alive(c)) tags(c, c.x + r + 9, c.y + 12, 'left');
     });
     B.en.forEach((c) => {
       if (!alive(c) && c.flash <= 0) return;
@@ -972,16 +1099,23 @@
       drawShape(x, c.y, r, c.n, c.n === 2 ? 0.25 : clock * (c.boss ? 0.25 : 0.5) + c.y, c.flash > 0.5 ? '#fff' : c.color, ink, c.boss);
       ctx.globalAlpha = 1;
       if (!alive(c)) return;
-      if (c.boss) { hpBar(c, c.x - 45, c.y - 58, 90); text(c.name + ' Lv ' + c.lv, c.x, c.y - 70, 11, '#ffd23f', ink); }
-      else {
+      if (c.boss) {
+        hpBar(c, c.x - 45, c.y - 58, 90); text(c.name + ' Lv ' + c.lv, c.x, c.y - 70, 11, '#ffd23f', ink);
+        tags(c, c.x, c.y + 52, 'center');
+        if (windingUp(c)) text('!', c.x - 54, c.y - 22 + (calm ? 0 : Math.sin(clock * 9) * 2), 26, '#ff5a5f', ink);
+      } else {
         text(c.name, c.x + r + 8, c.y - 7, 11, '#fff', ink, 'left');
         hpBar(c, c.x + r + 9, c.y + 5, 46);
         text('Lv ' + c.lv, c.x + r + 62, c.y + 8, 9, '#fff', ink, 'left');
+        tags(c, c.x + r + 8, c.y + 20, 'left');
       }
     });
+    B.parts.forEach((q) => { ctx.globalAlpha = clamp(q.life / 0.45, 0, 1); ctx.fillStyle = q.color; ctx.beginPath(); ctx.arc(q.x, q.y, q.r, 0, TAU); ctx.fill(); });
+    ctx.globalAlpha = 1;
     if (S.party.length > 1) { ctx.globalAlpha = 0.9; drawParty(VW / 2, 34, clock * 0.8, ink, S.party, 15); ctx.globalAlpha = 1; }
     B.fx.forEach((f) => { ctx.globalAlpha = clamp(f.life * 1.6, 0, 1); text(f.str, clamp(f.x, 40, VW - 40), f.y, 15, f.color, ink); });
     ctx.globalAlpha = 1;
+    ctx.restore();
   }
 
   function drawTitle() {
@@ -1014,6 +1148,12 @@
     if (mode === 'battle' && B) {
       S.time += dt;
       B.burst = Math.max(0, B.burst - dt * 2.5);
+      B.shake = Math.max(0, B.shake - dt);
+      for (let i = B.parts.length - 1; i >= 0; i--) {
+        const q = B.parts[i];
+        q.life -= dt; q.x += q.vx * dt; q.y += q.vy * dt; q.vy += 300 * dt;
+        if (q.life <= 0) B.parts.splice(i, 1);
+      }
       B.pa.concat(B.en).forEach((c) => { c.off = Math.max(0, c.off - dt * 4); c.flash = Math.max(0, c.flash - dt * 3); });
       for (let i = B.fx.length - 1; i >= 0; i--) { B.fx[i].life -= dt; B.fx[i].y -= 26 * dt; if (B.fx[i].life <= 0) B.fx.splice(i, 1); }
     }
@@ -1066,6 +1206,11 @@
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     const k = KEYMAP[e.key.toLowerCase()];
     if (k && mode === 'world') { keys[k] = true; e.preventDefault(); }
+    // Number keys press the command buttons in the order they are shown: 1 is the first one.
+    else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const b = panel.querySelectorAll('.shp-cmds .shp-btn')[+e.key - 1];
+      if (b && !b.disabled) { e.preventDefault(); b.click(); }
+    }
   });
   document.addEventListener('keyup', (e) => { const k = KEYMAP[e.key.toLowerCase()]; if (k) keys[k] = false; });
   // Drop held keys on blur, or the party keeps walking after an alt-tab.

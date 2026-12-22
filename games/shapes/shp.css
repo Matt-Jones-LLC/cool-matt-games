@@ -58,12 +58,28 @@
 .shp-btn.special { background: linear-gradient(180deg, #e9d4ff, #b06cf0); color: #24053f; }
 .shp-btn[disabled] { filter: grayscale(1); opacity: .5; cursor: default; transform: none; }
 
+/* Number keys press the command buttons in order. The key is shown on each one where there is
+   likely to be a keyboard: a mouse or trackpad, not a touch screen. */
+.shp-cmds { counter-reset: shp-key; }
+.shp-cmds .shp-btn { position: relative; counter-increment: shp-key; }
+@media (hover: hover) and (pointer: fine) {
+  .shp-cmds .shp-btn:nth-child(-n+9)::after {
+    content: counter(shp-key);
+    position: absolute; top: 3px; right: 4px; min-width: 1.3em; padding: 1px 3px;
+    border-radius: 4px; background: rgba(11, 19, 48, .78); color: #fff;
+    font: 700 .62rem/1.25 var(--font); text-align: center;
+  }
+}
+
 .shp-rows { display: grid; gap: 4px; }
 .shp-row { display: grid; grid-template-columns: minmax(6.2em, 1.1fr) 1.3fr 1fr; gap: 6px; align-items: center; font-size: .84rem; font-weight: 700; }
 .shp-row.down { opacity: .55; }
 .shp-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .shp-name i, .shp-chip { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 50%; border: 2px solid var(--shp-ink); vertical-align: -1px; }
 .shp-name small { font-weight: 600; color: #c9d6ff; }
+
+.shp-xp { grid-column: 1 / -1; display: block; height: 4px; margin-top: -2px; border-radius: 2px; background: rgba(0, 0, 0, .42); overflow: hidden; }
+.shp-xp i { display: block; height: 100%; background: #ffd23f; }
 
 .shp-bar { position: relative; display: block; height: 16px; border: 2px solid var(--shp-ink); border-radius: 8px; background: #0b1330; overflow: hidden; }
 .shp-bar i { display: block; height: 100%; background: linear-gradient(180deg, #b6ff8f, #35c21a); }
