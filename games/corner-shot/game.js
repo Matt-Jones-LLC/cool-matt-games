@@ -17,6 +17,8 @@
   var FONT = '"Trebuchet MS", "Lucida Grande", "Segoe UI", sans-serif';
   var COLORS = ['#39b8f2', '#ffc928', '#ff5a5f', '#5fd235', '#b06cf0', '#ff8a1f'];
   var MAX_LIVES = 3;
+  var COUNT_BEAT = 0.55;   // seconds per number of the 3-2-1 after a pause
+  var TRAIL = 9;           // how many past positions the logo's trail keeps
 
   var el = function (id) { return document.getElementById(id); };
   var ui = {
@@ -24,14 +26,18 @@
     btnStart: el('btn-start'), btnResume: el('btn-resume'), btnAgain: el('btn-again'),
     btnPause: el('btn-pause'), btnSound: el('btn-sound'),
     best: el('best'), endLine: el('end-line'),
-    sScore: el('s-score'), sCorners: el('s-corners'), sStreak: el('s-streak'), sSpeed: el('s-speed')
+    sScore: el('s-score'), sCorners: el('s-corners'), sStreak: el('s-streak'), sSpeed: el('s-speed'),
+    sPerfect: el('s-perfect')
   };
 
   var mode = 'menu';           // menu | play | pause | end
   var scale = 1, raf = 0, last = 0, clock = 0;
   var x, y, dx, dy, speed, nextSpeed, plan, prev, colorIdx;
-  var score, lives, corners, streak, bestStreak, nearRun, freeze, shake, flash;
-  var texts = [], parts = [], glow = [0, 0, 0, 0];
+  var score, lives, corners, streak, bestStreak, perfects, nearRun, freeze, shake, flash;
+  var countIn = 0;             // seconds left on the 3-2-1 before play resumes
+  var texts = [], parts = [], trail = [], glow = [0, 0, 0, 0];
+  // Visitors who ask for reduced motion get no screen shake, no trail, and a softer flash.
+  var calm = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   var best = parseInt(CMG.store(BEST_KEY) || '0', 10) || 0;
   var muted = CMG.store(MUTE_KEY) === '1';
 
@@ -48,6 +54,8 @@
   // allows more than two in a row.
   function nearChance() { return corners < 3 ? 0 : Math.min(0.42, 0.26 + corners * 0.012); }
   function nearOffset() { return Math.max(15, 32 - corners * 0.8); }
+  // Points multiplier for corners caught in a row: double from the fifth, triple from the tenth.
+  function mult() { return streak >= 10 ? 3 : streak >= 5 ? 2 : 1; }
 
   /* ---------- sound ---------- */
   var ac = null;
@@ -71,7 +79,9 @@
     bounce: function () { tone(190 + colorIdx * 22, 0.05, 'triangle', 0.06); },
     hit: function (pts) { [659, 880, 1175].slice(0, pts).forEach(function (f, i) { tone(f, 0.16, 'triangle', 0.13, 0, i * 0.07); }); },
     strike: function () { tone(180, 0.28, 'sawtooth', 0.09, 70); },
-    over: function () { [392, 330, 262, 196].forEach(function (f, i) { tone(f, 0.24, 'triangle', 0.1, 0, i * 0.15); }); }
+    over: function () { [392, 330, 262, 196].forEach(function (f, i) { tone(f, 0.24, 'triangle', 0.1, 0, i * 0.15); }); },
+    heart: function () { tone(659, 0.12, 'sine', 0.11, 0, 0.2); tone(988, 0.22, 'sine', 0.11, 0, 0.3); },
+    tick: function () { tone(440, 0.07, 'sine', 0.08); }
   };
 
   // Recorded sounds replace the beeps above once they have loaded; the beep stays as the fallback.
@@ -155,49 +165,61 @@
   /* ---------- game ---------- */
   function reset() {
     x = A / 2; y = B / 3; dx = 0.7; dy = 0.7; speed = 150; nextSpeed = 150; colorIdx = 0;
-    score = 0; lives = MAX_LIVES; corners = 0; streak = 0; bestStreak = 0; nearRun = 0;
-    freeze = 0; shake = 0; flash = 0; prev = null;
-    texts.length = 0; parts.length = 0; glow = [0, 0, 0, 0];
+    score = 0; lives = MAX_LIVES; corners = 0; streak = 0; bestStreak = 0; perfects = 0; nearRun = 0;
+    freeze = 0; shake = 0; flash = 0; countIn = 0; prev = null;
+    texts.length = 0; parts.length = 0; trail.length = 0; glow = [0, 0, 0, 0];
     aim(true, true);
   }
 
-  function say(str, color, size) {
-    texts.push({ x: clamp(SX + x + LW / 2, 60, W - 60), y: clamp(SY + y - 10, SY + 24, H - 40), str: str, color: color || '#fff', size: size || 18, life: 1, max: 1 });
+  // lift moves a second line clear of the first when two are said at once.
+  function say(str, color, size, lift) {
+    texts.push({ x: clamp(SX + x + LW / 2, 74, W - 74), y: clamp(SY + y - 10 - (lift || 0), SY + 24, H - 40), str: str, color: color || '#fff', size: size || 18, life: 1, max: 1 });
   }
   function cornerIndex(px, py) { return (px > A / 2 ? 1 : 0) + (py > B / 2 ? 2 : 0); }
 
-  function award(err, px, py) {
-    var q = err / win(), pts = q <= 0.35 ? 3 : q <= 0.7 ? 2 : 1;
-    score += pts; corners++; streak++;
+  // late is true when the tap came after the corner, false when it came before.
+  function award(err, px, py, late) {
+    var q = err / win(), base = q <= 0.35 ? 3 : q <= 0.7 ? 2 : 1;
+    corners++; streak++;
     if (streak > bestStreak) bestStreak = streak;
+    if (base === 3) perfects++;
+    var m = mult(), pts = base * m;
+    score += pts;
     nextSpeed = Math.min(430, nextSpeed * 1.055);
     glow[cornerIndex(px, py)] = 1; flash = 0.5; freeze = 0.14;
-    say((pts === 3 ? 'Perfect' : pts === 2 ? 'Nice' : 'Close') + ' +' + pts, pts === 3 ? '#ffd23f' : '#fff', pts === 3 ? 22 : 18);
+    // Anything short of perfect says which way it was off, so the next tap can correct.
+    say(base === 3 ? 'Perfect +' + pts : (base === 2 ? 'Nice +' : 'Close +') + pts + (late ? ', late' : ', early'), base === 3 ? '#ffd23f' : '#fff', base === 3 ? 22 : 18);
+    if (streak === 5 || streak === 10) say('x' + m + ' points', '#ffd23f', 16, 26);
+    // Every fifth corner in a row gives back a heart, if one is missing.
+    if (streak % 5 === 0 && lives < MAX_LIVES) { lives++; say('Heart back', '#ffb3c1', 16, streak <= 10 ? 48 : 26); sfx.heart(); }
     var cx = SX + (px > A / 2 ? SW : 0), cy = SY + (py > B / 2 ? SH : 0);
     for (var i = 0; i < 14; i++) {
       var a = rand(0, TAU), s = rand(70, 220);
       parts.push({ x: cx, y: cy, vx: Math.cos(a) * s, vy: Math.sin(a) * s, r: rand(2, 4.5), life: 0.6, max: 0.6, color: COLORS[i % COLORS.length] });
     }
-    sfx.hit(pts);
+    sfx.hit(base);
   }
   function strike(msg) {
-    lives--; streak = 0; shake = 0.35;
+    lives--; streak = 0;
+    if (!calm) shake = 0.35;
     say(msg, '#ffb3b5', 17); sfx.strike();
     if (lives <= 0) finish();
   }
 
   function tap() {
-    if (mode !== 'play') return;
+    if (mode !== 'play' || countIn > 0) return;
+    // Every tap sends a ring out from the logo, so a tap that scores nothing still visibly landed.
+    parts.push({ ring: true, x: SX + x + LW / 2, y: SY + y + LH / 2, vx: 0, vy: 0, r: 30, life: 0.3, max: 0.3, color: '#fff' });
     // A tap can be early (the corner is still ahead in plan) or late (it just passed and is in prev).
     // Either way it scores if it lands within win() seconds.
     if (plan.kind === 'corner' && !plan.claimed && plan.t <= win()) {
       plan.claimed = true;
-      award(plan.t, fold(plan.tx, A), fold(plan.ty, B));
+      award(plan.t, fold(plan.tx, A), fold(plan.ty, B), false);
       return;
     }
     if (prev && prev.kind === 'corner' && !prev.claimed && prev.age <= win()) {
       prev.claimed = true;
-      award(prev.age, prev.x, prev.y);
+      award(prev.age, prev.x, prev.y, true);
       return;
     }
     strike(prev && prev.kind === 'near' && prev.age < 0.4 || plan.kind === 'near' && plan.t < 0.4 ? 'So close. Not a corner' : 'Not a corner');
@@ -221,11 +243,12 @@
     for (i = 0; i < 4; i++) glow[i] = Math.max(0, glow[i] - dt * 1.6);
     flash = Math.max(0, flash - dt * 2.4);
     if (shake > 0) shake -= dt;
-    for (i = parts.length - 1; i >= 0; i--) { var p = parts[i]; p.life -= dt; if (p.life <= 0) { parts.splice(i, 1); continue; } p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 240 * dt; }
+    for (i = parts.length - 1; i >= 0; i--) { var p = parts[i]; p.life -= dt; if (p.life <= 0) { parts.splice(i, 1); continue; } if (p.ring) continue; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 240 * dt; }
     for (i = texts.length - 1; i >= 0; i--) { texts[i].life -= dt; texts[i].y -= 24 * dt; if (texts[i].life <= 0) texts.splice(i, 1); }
     // Hit-stop after a catch: effects keep animating while the logo holds still.
     if (freeze > 0) { freeze -= dt; return; }
 
+    if (!calm) { trail.push({ x: x, y: y }); if (trail.length > TRAIL) trail.shift(); }
     var step = speed * dt;
     x += dx * step; y += dy * step;
     var bounced = false;
@@ -268,6 +291,7 @@
     ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle';
     ctx.font = '700 14px ' + FONT; ctx.textAlign = 'left';
     ctx.fillText(streak > 1 ? 'Streak ' + streak : 'Corners ' + corners, 12, 27);
+    if (mult() > 1) { ctx.fillStyle = '#ffd23f'; ctx.font = '800 13px ' + FONT; ctx.fillText('x' + mult() + ' points', 12, 44); ctx.fillStyle = '#fff'; }
     ctx.font = '800 20px ' + FONT; ctx.textAlign = 'center';
     ctx.fillText(String(score), W / 2, 27);
     for (i = 0; i < MAX_LIVES; i++) heart(W - 18 - i * 21, 26, 6.6, i < lives);
@@ -282,7 +306,7 @@
     ctx.save(); rrect(SX, SY, SW, SH, 10); ctx.clip();
     ctx.fillStyle = 'rgba(255,255,255,.035)';
     for (var ly = SY; ly < SY + SH; ly += 4) ctx.fillRect(SX, ly, SW, 1);
-    if (flash > 0) { ctx.fillStyle = 'rgba(255,255,255,' + flash * 0.5 + ')'; ctx.fillRect(SX, SY, SW, SH); }
+    if (flash > 0) { ctx.fillStyle = 'rgba(255,255,255,' + flash * (calm ? 0.2 : 0.5) + ')'; ctx.fillRect(SX, SY, SW, SH); }
 
     // corner brackets: the four targets
     for (i = 0; i < 4; i++) {
@@ -292,8 +316,14 @@
       ctx.beginPath(); ctx.moveTo(cx + sx * 26, cy + sy * 5); ctx.lineTo(cx + sx * 5, cy + sy * 5); ctx.lineTo(cx + sx * 5, cy + sy * 26); ctx.stroke();
     }
 
-    // the logo
+    // the logo, with a fading trail of where it has just been
     var lx = SX + x, lyy = SY + y, col = COLORS[colorIdx];
+    ctx.strokeStyle = col; ctx.lineWidth = 2;
+    for (i = 0; i < trail.length; i += 2) {
+      ctx.globalAlpha = 0.05 + 0.2 * i / TRAIL;
+      rrect(SX + trail[i].x, SY + trail[i].y, LW, LH, 12); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
     var lg = ctx.createLinearGradient(0, lyy, 0, lyy + LH);
     lg.addColorStop(0, '#ffffff'); lg.addColorStop(0.12, col); lg.addColorStop(0.5, col); lg.addColorStop(1, '#0a1230');
     rrect(lx, lyy, LW, LH, 12); ctx.fillStyle = lg; ctx.fill();
@@ -305,8 +335,10 @@
     ctx.restore();
 
     for (i = 0; i < parts.length; i++) {
-      var p = parts[i]; ctx.globalAlpha = p.life / p.max; ctx.fillStyle = p.color;
-      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
+      var p = parts[i]; ctx.globalAlpha = p.life / p.max;
+      ctx.beginPath();
+      if (p.ring) { ctx.arc(p.x, p.y, p.r + (1 - p.life / p.max) * 34, 0, TAU); ctx.strokeStyle = p.color; ctx.lineWidth = 2; ctx.globalAlpha *= 0.6; ctx.stroke(); }
+      else { ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fillStyle = p.color; ctx.fill(); }
     }
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (i = 0; i < texts.length; i++) {
@@ -317,6 +349,13 @@
     }
     ctx.globalAlpha = 1;
     ctx.restore();
+    if (countIn > 0 && mode === 'play') {
+      ctx.fillStyle = 'rgba(4,10,34,.4)'; ctx.fillRect(0, SY, W, H - SY);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '800 84px ' + FONT; ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(4,10,34,.8)';
+      var n = String(Math.ceil(countIn / COUNT_BEAT));
+      ctx.strokeText(n, W / 2, H / 2); ctx.fillStyle = '#fff'; ctx.fillText(n, W / 2, H / 2);
+    }
   }
 
   /* ---------- loop and screens ---------- */
@@ -325,7 +364,13 @@
     // Cap the step at 50 ms so a slow frame or a resumed tab cannot jump the game forward.
     var dt = Math.min(0.05, (now - last) / 1000 || 0);
     last = now;
-    update(dt); draw();
+    if (countIn > 0) {
+      // Resuming: the logo holds still for a 3-2-1, so the timing is not lost to the pause.
+      var was = Math.ceil(countIn / COUNT_BEAT);
+      countIn -= dt;
+      if (countIn > 0 && Math.ceil(countIn / COUNT_BEAT) < was) sfx.tick();
+    } else update(dt);
+    draw();
     if (mode === 'play') raf = window.requestAnimationFrame(frame);
   }
   function run() { last = window.performance.now(); window.cancelAnimationFrame(raf); raf = window.requestAnimationFrame(frame); }
@@ -335,7 +380,11 @@
   }
   function start() { wake(); reset(); CMG.countPlay(); mode = 'play'; show(null); run(); canvas.focus({ preventScroll: true }); }
   function pause() { if (mode !== 'play') return; mode = 'pause'; show('pause'); draw(); ui.btnResume.focus({ preventScroll: true }); }
-  function resume() { if (mode !== 'pause') return; wake(); mode = 'play'; show(null); run(); canvas.focus({ preventScroll: true }); }
+  function resume() {
+    if (mode !== 'pause') return;
+    wake(); mode = 'play'; countIn = COUNT_BEAT * 3; sfx.tick(); show(null); run();
+    canvas.focus({ preventScroll: true });
+  }
   function finish() {
     mode = 'end'; sfx.over();
     var newBest = score > best;
@@ -346,6 +395,7 @@
     ui.sScore.textContent = String(score);
     ui.sCorners.textContent = String(corners);
     ui.sStreak.textContent = String(bestStreak);
+    ui.sPerfect.textContent = String(perfects);
     ui.sSpeed.textContent = (nextSpeed / 150).toFixed(1) + 'x';
     ui.best.textContent = String(best);
     draw(); show('end'); ui.btnAgain.focus({ preventScroll: true });
@@ -397,7 +447,8 @@
     step: function (dt) { if (mode === 'play') { update(dt); draw(); } },
     tap: tap,
     state: function () {
-      return { mode: mode, score: score, lives: lives, corners: corners, streak: streak, speed: Math.round(speed), window: win(),
+      return { mode: mode, score: score, lives: lives, corners: corners, streak: streak, mult: mult(), perfects: perfects, countIn: countIn,
+               speed: Math.round(speed), window: win(),
                x: x, y: y, plan: { kind: plan.kind, t: plan.t, claimed: plan.claimed }, prev: prev ? { kind: prev.kind, age: prev.age, claimed: prev.claimed } : null,
                roomW: A, roomH: B };
     }
