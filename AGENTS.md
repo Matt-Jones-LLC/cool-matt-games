@@ -22,20 +22,26 @@ player experience.
 
 ```bash
 python3 -m http.server 4175      # preview the site from the repository root
+python3 .github/scripts/check_site.py   # the check that runs on every pull request
 ```
 
-There is no build step and nothing to install. `pages.yml` publishes the repository as it is, leaving
-out only `README.md`, `LICENSE`, `dns/`, and `.github/`.
+There is no build step and nothing to install. The check confirms that local links, anchors,
+scripts, stylesheets and images resolve, that every page has a title and a description, and that
+every game has a card on `index.html` and a `sitemap.xml` entry. It needs only Python 3.
+
+`pages.yml` publishes the repository as it is, leaving out only `README.md`, `LICENSE`, `dns/`, and
+`.github/`.
 
 ## Releasing
 
-**Held back since 2026-11-24.** coolmatt.games is not ready to be public. GitHub Pages serves the
-`pages` branch, which holds only a page that sends every address to https://matt-jones.org/. The
-"Deploy to GitHub Pages" workflow is disabled, so a push to `main` publishes nothing. The games and
-pages stay in this repository. Do not put them back until Matt asks. To restore: set Settings →
-Pages → Source back to GitHub Actions, enable the workflow, and run it once.
+**Back on the web since 2026-12-22.** Matt asked for the arcade to be public again. The "Deploy to
+GitHub Pages" workflow is enabled and has published `main` to coolmatt.games.
 
-When the arcade is live again:
+From 2026-11-24 to 2026-12-22 the arcade was held back: GitHub Pages served the `pages` branch, which
+holds only a page that sends every address to https://matt-jones.org/. That branch still exists.
+Confirm that Settings → Pages → Source says GitHub Actions. While it still says "Deploy from a
+branch", a push to `pages` would put the redirect back over the arcade. To hold the arcade back
+again: disable the workflow and set the source to the `pages` branch.
 
 **Every push to `main` deploys to coolmatt.games** through `.github/workflows/pages.yml`. Merging a
 pull request is a production release, so never push to `main` directly.
