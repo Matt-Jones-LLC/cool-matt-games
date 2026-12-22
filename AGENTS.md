@@ -22,10 +22,15 @@ player experience.
 
 ```bash
 python3 -m http.server 4175      # preview the site from the repository root
+python3 .github/scripts/check_site.py   # the check that runs on every pull request
 ```
 
-There is no build step and nothing to install. `pages.yml` publishes the repository as it is, leaving
-out only `README.md`, `LICENSE`, `dns/`, and `.github/`.
+There is no build step and nothing to install. The check confirms that local links, anchors,
+scripts, stylesheets and images resolve, that every page has a title and a description, and that
+every game has a card on `index.html` and a `sitemap.xml` entry. It needs only Python 3.
+
+`pages.yml` publishes the repository as it is, leaving out only `README.md`, `LICENSE`, `dns/`, and
+`.github/`.
 
 ## Releasing
 

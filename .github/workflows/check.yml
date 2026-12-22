@@ -1,7 +1,8 @@
 name: Check site
 
-# Runs on every pull request: links and anchors resolve, pages carry their metadata,
-# and the generated pages match what the _build scripts produce.
+# Runs on every pull request: local links, anchors, scripts, stylesheets and images resolve,
+# pages carry a title and description, and every game has a card and a sitemap entry.
+# The site has no build step, so there is nothing generated to compare.
 on:
   pull_request:
 
@@ -13,10 +14,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Links, anchors and metadata
-        run: python3 _build/check.py
-      - name: Generated pages are up to date
-        run: |
-          python3 _build/meta.py
-          python3 _build/build.py
-          git diff --exit-code
+      - name: Links, anchors, metadata and game listings
+        run: python3 .github/scripts/check_site.py
