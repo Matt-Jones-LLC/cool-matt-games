@@ -11,6 +11,7 @@
   var W = 360, H = 540, HUD = 46, TAU = Math.PI * 2;
   var HOUR = 18, HOURS = 8, SHIFT = HOUR * HOURS;   // seconds of play per in-game hour
   var MAX_HEARTS = 5;
+  var COUNT_BEAT = 0.55;   // seconds per number of the 3-2-1 after a pause
   var BEST_KEY = 'cmg:overnight-shift:best';
   var MUTE_KEY = 'cmg:muted';
   var FONT = '"Trebuchet MS", "Lucida Grande", "Segoe UI", sans-serif';
@@ -21,8 +22,21 @@
     esc:    { c: ['#ffb3b5', '#ff5a5f', '#c2181f'], pts: 50, r: [31, 35], hp: 3, speed: 0.72 },
     spam:   { c: ['#eef2f5', '#a9b6c1', '#6f7f8c'], pts: 0,  r: [23, 27], hp: 1, speed: 0.95 },
     coffee: { c: ['#f3d9b8', '#c98a4b', '#7f4a1c'], pts: 0,  r: [21, 21], hp: 1, speed: 1.15 },
-    macro:  { c: ['#d5ff9f', '#5fd235', '#2f8f0a'], pts: 0,  r: [21, 21], hp: 1, speed: 1.15 }
+    macro:  { c: ['#d5ff9f', '#5fd235', '#2f8f0a'], pts: 0,  r: [21, 21], hp: 1, speed: 1.15 },
+    kudos:  { c: ['#ffd0e4', '#ff6fa5', '#c2185b'], pts: 0,  r: [20, 20], hp: 1, speed: 1.2 }
   };
+  // What each new hour brings, shown on a banner as the clock rolls over. Index is the hour.
+  var HOUR_NOTES = [
+    'Pop every ticket before it floats away.',
+    'VIPs are calling. Small, fast, worth 30.',
+    'Escalations. Three taps each.',
+    'Spam is in the queue. Leave it alone.',
+    'Halfway. The queue picks up from here.',
+    'The east coast is waking up.',
+    'The sky is getting lighter.',
+    'Last hour. Hold the line.'
+  ];
+  var CLEAN_BONUS = 150;   // points for an hour in which no ticket got away
 
   var el = function (id) { return document.getElementById(id); };
   var ui = {
@@ -30,17 +44,23 @@
     btnStart: el('btn-start'), btnResume: el('btn-resume'), btnAgain: el('btn-again'),
     btnPause: el('btn-pause'), btnSound: el('btn-sound'),
     best: el('best'), endTitle: el('end-title'), endLine: el('end-line'),
-    sScore: el('s-score'), sCsat: el('s-csat'), sCombo: el('s-combo'), sClock: el('s-clock')
+    sScore: el('s-score'), sCsat: el('s-csat'), sCombo: el('s-combo'), sClock: el('s-clock'),
+    sResolved: el('s-resolved')
   };
 
   var mode = 'menu';            // menu | play | pause | end
   var scale = 1, raf = 0, last = 0;
   var t, score, hearts, combo, bestCombo, resolved, escaped;
-  var spawnIn, slowT, shake, lastX, sinceCoffee, sinceMacro;
+  var spawnIn, slowT, shake, lastX, sinceCoffee, sinceMacro, sinceKudos;
+  // hourNow: the hour the banner last announced. hourEscaped: tickets lost so far this hour.
+  // hurt: seconds left on the red flash after losing a heart. countIn: seconds left on the
+  // 3-2-1 before play resumes. sel: the bubble the keyboard is aiming at.
+  var hourNow, hourEscaped, banner, hurt, countIn = 0, sel = null, keyMode = false;
   var bubbles = [], parts = [], texts = [];
   var best = parseInt(CMG.store(BEST_KEY) || '0', 10) || 0;
   var muted = CMG.store(MUTE_KEY) === '1';
   var coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   /* ---------- helpers ---------- */
   function lerp(a, b, k) { return a + (b - a) * k; }
@@ -87,6 +107,10 @@
     spam: function () { tone(150, 0.26, 'square', 0.07, 85); },
     coffee: function () { tone(520, 0.12, 'sine', 0.12, 390); tone(390, 0.2, 'sine', 0.12, 260, 0.1); },
     macro: function () { [523, 659, 784, 1047].forEach(function (f, i) { tone(f, 0.1, 'triangle', 0.11, 0, i * 0.055); }); },
+    kudos: function () { tone(659, 0.12, 'sine', 0.12); tone(988, 0.22, 'sine', 0.12, 0, 0.1); },
+    hour: function () { tone(784, 0.16, 'sine', 0.07); tone(1047, 0.3, 'sine', 0.07, 0, 0.14); },
+    bonus: function () { [659, 784, 1047].forEach(function (f, i) { tone(f, 0.1, 'triangle', 0.09, 0, i * 0.07); }); },
+    tick: function () { tone(440, 0.07, 'sine', 0.08); },
     win: function () { [523, 659, 784, 1047, 1319].forEach(function (f, i) { tone(f, 0.22, 'triangle', 0.12, 0, i * 0.13); }); },
     over: function () { [392, 330, 262, 196].forEach(function (f, i) { tone(f, 0.26, 'triangle', 0.11, 0, i * 0.16); }); }
   };
@@ -131,12 +155,15 @@
   /* ---------- game state ---------- */
   function reset() {
     t = 0; score = 0; hearts = MAX_HEARTS; combo = 0; bestCombo = 0; resolved = 0; escaped = 0;
-    spawnIn = 0.6; slowT = 0; shake = 0; lastX = W / 2; sinceCoffee = 0; sinceMacro = 0;
+    spawnIn = 0.6; slowT = 0; shake = 0; lastX = W / 2; sinceCoffee = 0; sinceMacro = 0; sinceKudos = 0;
+    hourNow = 0; hourEscaped = 0; hurt = 0; countIn = 0; sel = null;
+    banner = { str: '12 AM', sub: HOUR_NOTES[0], life: 2.8, max: 2.8 };
     bubbles.length = 0; parts.length = 0; texts.length = 0;
   }
 
-  // Weighted pick from a table that grows by the hour. Coffee and macros wait out a cooldown
-  // (seconds since the last one) so they stay rare. Coffee is likelier when you are down to two hearts.
+  // Weighted pick from a table that grows by the hour. Coffee, macros and kudos wait out a cooldown
+  // (seconds since the last one) so they stay rare. Coffee and kudos are likelier when you are down
+  // to two hearts, and kudos only shows up when there is a heart to give back.
   function pickType() {
     var hour = Math.floor(t / HOUR);
     var table = [['ticket', 60]];
@@ -145,6 +172,7 @@
     if (hour >= 3) table.push(['spam', 10]);
     if (hour >= 1 && sinceCoffee > 16) table.push(['coffee', hearts <= 2 ? 9 : 5]);
     if (hour >= 2 && sinceMacro > 14) table.push(['macro', 5]);
+    if (hour >= 3 && hearts < MAX_HEARTS && sinceKudos > 26) table.push(['kudos', hearts <= 2 ? 6 : 3]);
     var total = 0, i;
     for (i = 0; i < table.length; i++) total += table[i][1];
     var roll = Math.random() * total;
@@ -161,6 +189,7 @@
     lastX = x;
     if (type === 'coffee') sinceCoffee = 0;
     if (type === 'macro') sinceMacro = 0;
+    if (type === 'kudos') sinceKudos = 0;
     bubbles.push({
       type: type, x: x, y: H + r, r: r, hp: def.hp,
       // px per second, ramping from 42 to 84 over the shift
@@ -194,21 +223,37 @@
   }
 
   function loseHeart() {
-    hearts--; combo = 0; shake = 0.35;
+    hearts--; combo = 0; hurt = 0.45;
+    if (!calm) shake = 0.35;   // the flash carries it alone for visitors who ask for less motion
     if (hearts <= 0) finish(false);
+  }
+
+  // An hour with no escaped ticket pays a flat bonus. Called as the clock rolls over and at 8 AM.
+  function closeHour() {
+    if (hourEscaped === 0) {
+      score += CLEAN_BONUS; sfx.bonus();
+      say(W / 2, HUD + 80, 'Clean hour +' + CLEAN_BONUS, '#b9f58a', 18);
+    }
+    hourEscaped = 0;
   }
 
   function tap(x, y) {
     // Fingers get a wider hit radius than a mouse. Search from the top of the draw order so
     // overlapping bubbles pop the one you can see.
     var pad = coarse ? 11 : 6, hit = -1, i, b;
+    keyMode = false;
     for (i = bubbles.length - 1; i >= 0; i--) {
       b = bubbles[i];
       var dx = x - b.x, dy = y - b.y, rr = b.r + pad;
       if (dx * dx + dy * dy <= rr * rr) { hit = i; break; }
     }
     if (hit < 0) { if (combo > 0) say(x, y, 'miss', 'rgba(255,255,255,.75)', 13); combo = 0; sfx.miss(); return; }
-    b = bubbles[hit];
+    pop(hit);
+  }
+
+  // What happens to the bubble at this index when it is tapped, or popped from the keyboard.
+  function pop(hit) {
+    var b = bubbles[hit], i;
 
     if (b.type === 'spam') {
       bubbles.splice(hit, 1); burst(b); sfx.spam();
@@ -219,6 +264,12 @@
     if (b.type === 'coffee') {
       bubbles.splice(hit, 1); burst(b); sfx.coffee();
       slowT = 5.5; say(b.x, b.y - b.r, 'Coffee: slow-mo', '#f3d9b8', 17);
+      return;
+    }
+    if (b.type === 'kudos') {
+      bubbles.splice(hit, 1); burst(b, true); sfx.kudos();
+      hearts = Math.min(MAX_HEARTS, hearts + 1);
+      say(b.x, b.y - b.r, 'Kudos! +1 heart', '#ffd0e4', 17);
       return;
     }
     if (b.type === 'macro') {
@@ -236,13 +287,53 @@
     resolve(b); sfx.pop(b.type !== 'ticket');
   }
 
+  /* ---------- keyboard aiming ---------- */
+  // The bubble closest to escaping that is safe to pop. Spam is never picked for you.
+  function urgent() {
+    var best = null;
+    for (var i = 0; i < bubbles.length; i++) {
+      if (bubbles[i].type !== 'spam' && (!best || bubbles[i].y < best.y)) best = bubbles[i];
+    }
+    return best;
+  }
+  // Move the aim to the nearest bubble in a direction. Bubbles off to the side count as further
+  // away, so Left picks the one that is most plainly to the left.
+  function aim(dx, dy) {
+    keyMode = true;
+    if (!sel || bubbles.indexOf(sel) < 0) { sel = urgent(); return; }
+    var best = null, bestD = Infinity;
+    for (var i = 0; i < bubbles.length; i++) {
+      var b = bubbles[i], ox = b.x - sel.x, oy = b.y - sel.y;
+      var along = ox * dx + oy * dy, across = Math.abs(ox * dy - oy * dx);
+      if (b === sel || along < 6) continue;
+      var d = along + across * 2;
+      if (d < bestD) { bestD = d; best = b; }
+    }
+    if (best) sel = best;
+  }
+  function popAimed() {
+    keyMode = true;
+    if (!sel || bubbles.indexOf(sel) < 0) sel = urgent();
+    if (sel) pop(bubbles.indexOf(sel));
+  }
+
   function update(dt) {
     // k is the coffee slow-mo factor. It slows spawns and bubbles but not the clock, so the
     // shift still ends on time.
     var k = slowT > 0 ? 0.45 : 1, i, b;
     if (slowT > 0) slowT -= dt;
-    t += dt; sinceCoffee += dt; sinceMacro += dt;
+    t += dt; sinceCoffee += dt; sinceMacro += dt; sinceKudos += dt;
     if (shake > 0) shake -= dt;
+    if (hurt > 0) hurt -= dt;
+    if (banner) { banner.life -= dt; if (banner.life <= 0) banner = null; }
+
+    var hour = Math.min(HOURS - 1, Math.floor(t / HOUR));
+    if (hour > hourNow) {
+      closeHour();
+      hourNow = hour;
+      banner = { str: hour + ' AM', sub: HOUR_NOTES[hour], life: 2.8, max: 2.8 };
+      sfx.hour();
+    }
 
     spawnIn -= dt * k;
     if (spawnIn <= 0) { spawn(); spawnIn = lerp(1.05, 0.46, t / SHIFT) * rand(0.8, 1.2); }
@@ -258,7 +349,7 @@
       if (b.y < HUD - b.r * 0.35) {
         bubbles.splice(i, 1);
         if (b.type === 'ticket' || b.type === 'vip' || b.type === 'esc') {
-          escaped++; sfx.escape();
+          escaped++; hourEscaped++; sfx.escape();
           say(b.x, HUD + 22, 'Escaped', '#ffb3b5', 15);
           loseHeart();
           if (mode !== 'play') return;
@@ -275,7 +366,9 @@
       texts[i].life -= dt; texts[i].y -= 28 * dt;
       if (texts[i].life <= 0) texts.splice(i, 1);
     }
-    if (t >= SHIFT) finish(true);
+    // The keyboard aim follows the most urgent bubble whenever its own target is gone.
+    if (keyMode && (!sel || bubbles.indexOf(sel) < 0)) sel = urgent();
+    if (t >= SHIFT) { closeHour(); finish(true); }
   }
 
   /* ---------- drawing ---------- */
@@ -388,6 +481,13 @@
         ctx.quadraticCurveTo(i * r * 0.14 + r * 0.04, -r * 0.3, i * r * 0.14 - r * 0.08, -r * 0.46);
         ctx.stroke();
       }
+    } else if (b.type === 'kudos') {
+      var s = r * 0.42;
+      ctx.beginPath();
+      ctx.moveTo(0, s * 1.05);
+      ctx.bezierCurveTo(-s * 1.5, -s * 0.05, -s * 0.7, -s * 1.05, 0, -s * 0.2);
+      ctx.bezierCurveTo(s * 0.7, -s * 1.05, s * 1.5, -s * 0.05, 0, s * 1.05);
+      ctx.fill();
     } else if (b.type === 'macro') {
       var pts = [[0.12, -0.62], [-0.36, 0.1], [-0.03, 0.1], [-0.14, 0.62], [0.38, -0.14], [0.05, -0.14]];
       ctx.beginPath();
@@ -409,6 +509,40 @@
     icon(b, x, y, r);
     ctx.fillStyle = 'rgba(255,255,255,.72)';
     ctx.beginPath(); ctx.ellipse(x - r * 0.34, y - r * 0.5, r * 0.3, r * 0.15, -0.55, 0, TAU); ctx.fill();
+    // A ticket about to get away wears a red ring that tightens as it nears the top.
+    var near = 1 - (y - r - HUD) / 80;
+    if (near > 0 && (b.type === 'ticket' || b.type === 'vip' || b.type === 'esc')) {
+      near = Math.min(1, near);
+      ctx.strokeStyle = 'rgba(255,90,95,' + (0.35 + 0.65 * near) * (calm ? 1 : 0.7 + 0.3 * Math.sin(t * 14)) + ')';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(x, y, r + 7 - near * 3, 0, TAU); ctx.stroke();
+    }
+  }
+
+  // Four corner brackets around the bubble the keyboard is aiming at.
+  function drawAim(b) {
+    var r = b.r + 8, n = 7;
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.shadowColor = 'rgba(4,16,44,.8)'; ctx.shadowBlur = 3;
+    for (var sx = -1; sx <= 1; sx += 2) {
+      for (var sy = -1; sy <= 1; sy += 2) {
+        ctx.beginPath();
+        ctx.moveTo(b.x + sx * r, b.y + sy * (r - n)); ctx.lineTo(b.x + sx * r, b.y + sy * r); ctx.lineTo(b.x + sx * (r - n), b.y + sy * r);
+        ctx.stroke();
+      }
+    }
+    ctx.shadowBlur = 0;
+  }
+
+  // The hour rolling over: the time, and one line about what just changed.
+  function drawBanner() {
+    var a = clamp(Math.min(banner.life, banner.max - banner.life) * 3.5, 0, 1), y = 150;
+    ctx.globalAlpha = a;
+    ctx.fillStyle = 'rgba(4,16,44,.5)'; ctx.fillRect(0, y - 38, W, 76);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffd23f'; ctx.font = '800 30px ' + FONT; ctx.fillText(banner.str, W / 2, y - 11);
+    ctx.fillStyle = '#fff'; ctx.font = '700 14px ' + FONT; ctx.fillText(banner.sub, W / 2, y + 18);
+    ctx.globalAlpha = 1;
   }
 
   function heart(x, y, s, full) {
@@ -456,7 +590,9 @@
     if (shake > 0) ctx.translate(rand(-1, 1) * shake * 14, rand(-1, 1) * shake * 14);
     drawSky(p);
     drawSkyline(p);
+    if (banner && mode === 'play') drawBanner();
     for (i = 0; i < bubbles.length; i++) drawBubble(bubbles[i]);
+    if (keyMode && sel && mode === 'play' && bubbles.indexOf(sel) >= 0) drawAim(sel);
     for (i = 0; i < parts.length; i++) {
       var q = parts[i], a = q.life / q.max;
       ctx.globalAlpha = a;
@@ -481,7 +617,20 @@
     }
     ctx.globalAlpha = 1;
     ctx.restore();
+    if (hurt > 0) {
+      // losing a heart: the edges of the playfield flash red
+      var hg = ctx.createRadialGradient(W / 2, H / 2, H * 0.28, W / 2, H / 2, H * 0.62);
+      hg.addColorStop(0, 'rgba(255,60,70,0)'); hg.addColorStop(1, 'rgba(255,60,70,' + (hurt / 0.45 * 0.5) + ')');
+      ctx.fillStyle = hg; ctx.fillRect(0, 0, W, H);
+    }
     drawHud();
+    if (countIn > 0 && mode === 'play') {
+      ctx.fillStyle = 'rgba(4,16,44,.35)'; ctx.fillRect(0, HUD, W, H - HUD);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '800 84px ' + FONT; ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(4,16,44,.7)';
+      var n = String(Math.ceil(countIn / COUNT_BEAT));
+      ctx.strokeText(n, W / 2, H / 2); ctx.fillStyle = '#fff'; ctx.fillText(n, W / 2, H / 2);
+    }
   }
 
   /* ---------- loop and screens ---------- */
@@ -490,7 +639,12 @@
     // Cap the step at 50 ms so a slow frame or a resumed tab cannot jump the game forward.
     var dt = Math.min(0.05, (now - last) / 1000 || 0);
     last = now;
-    update(dt);
+    if (countIn > 0) {
+      // Resuming: the queue holds still for a 3-2-1 so the first tap is not a guess.
+      var was = Math.ceil(countIn / COUNT_BEAT);
+      countIn -= dt;
+      if (countIn > 0 && Math.ceil(countIn / COUNT_BEAT) < was) sfx.tick();
+    } else update(dt);
     draw();
     if (mode === 'play') raf = window.requestAnimationFrame(frame);
   }
@@ -509,7 +663,11 @@
     canvas.focus({ preventScroll: true });
   }
   function pause() { if (mode !== 'play') return; mode = 'pause'; show('pause'); draw(); ui.btnResume.focus({ preventScroll: true }); }
-  function resume() { if (mode !== 'pause') return; wake(); mode = 'play'; show(null); run(); }
+  function resume() {
+    if (mode !== 'pause') return;
+    wake(); mode = 'play'; countIn = COUNT_BEAT * 3; sfx.tick(); show(null); run();
+    canvas.focus({ preventScroll: true });
+  }
 
   function finish(won) {
     mode = 'end';
@@ -531,6 +689,7 @@
     ui.sScore.textContent = String(score);
     ui.sCsat.textContent = c + '%';
     ui.sCombo.textContent = String(bestCombo);
+    ui.sResolved.textContent = String(resolved);
     ui.sClock.textContent = clockText(t);
     ui.best.textContent = String(best);
     draw();
@@ -557,8 +716,9 @@
   }
 
   /* ---------- input ---------- */
+  var ARROWS = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] };
   canvas.addEventListener('pointerdown', function (e) {
-    if (mode !== 'play') return;
+    if (mode !== 'play' || countIn > 0) return;
     e.preventDefault();
     var rect = canvas.getBoundingClientRect();
     tap((e.clientX - rect.left) / rect.width * W, (e.clientY - rect.top) / rect.height * H);
@@ -576,6 +736,13 @@
     var key = e.key.toLowerCase();
     if (key === 'p' || key === 'escape') { if (mode === 'play') pause(); else if (mode === 'pause') resume(); }
     else if (key === 'm') setMuted(!muted);
+    else if (mode === 'play' && ARROWS[key]) { e.preventDefault(); if (countIn <= 0) aim(ARROWS[key][0], ARROWS[key][1]); }
+    // Space and Enter pop the aimed bubble, unless a button has focus and wants the key itself.
+    // Holding the key down does nothing: one press, one pop.
+    else if (mode === 'play' && (key === ' ' || key === 'enter') && !/^(BUTTON|A)$/.test(e.target.tagName)) {
+      e.preventDefault();
+      if (!e.repeat && countIn <= 0) popAimed();
+    }
   });
   document.addEventListener('visibilitychange', function () { if (document.hidden) pause(); });
   window.addEventListener('blur', pause);
@@ -597,6 +764,7 @@
     step: function (dt) { if (mode === 'play') { update(dt); draw(); } },
     state: function () {
       return { mode: mode, t: t, clock: clockText(t), score: score, hearts: hearts, combo: combo, resolved: resolved, escaped: escaped,
+               hour: hourNow, countIn: countIn, aim: keyMode && sel ? bubbles.indexOf(sel) : -1,
                bubbles: bubbles.map(function (b) { return { type: b.type, x: Math.round(b.x), y: Math.round(b.y), r: Math.round(b.r), hp: b.hp }; }) };
     }
   };
